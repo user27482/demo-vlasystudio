@@ -1,1 +1,1 @@
-window.VS_API = 'http://127.0.0.1:8790';
+window.VS_API = '';
