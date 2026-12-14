@@ -376,7 +376,7 @@
       return;
     }
     if (!window.crypto || !crypto.subtle) {
-      show('Tento prohlížeč není podporován. Použijte prosím aktuální verzi prohlížeče.');
+      show(window.isSecureContext === false ? 'Stránka není otevřená přes zabezpečené spojení. Otevřete ji prosím s https:// na začátku adresy.' : 'Tento prohlížeč není podporován. Použijte prosím aktuální verzi prohlížeče.');
       submit.disabled = true;
       ready();
       return;
