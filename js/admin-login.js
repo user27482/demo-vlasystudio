@@ -9,12 +9,19 @@
   const form = box.querySelector('[data-login]');
   const field = form.elements;
   const msg = box.querySelector('[data-login-msg]');
-  const caps = box.querySelector('[data-caps]');
   const submit = form.querySelector('[type="submit"]');
-  const toggle = form.querySelector('[data-pass-toggle]');
+  const setupForm = box.querySelector('[data-setup]');
+  const setupMsg = box.querySelector('[data-setup-msg]');
+  const setupBtn = setupForm.querySelector('[type="submit"]');
+  const title = box.querySelector('[data-auth-title]');
   const vault = JSON.parse(document.getElementById('adm-vault').textContent);
+  const API = String(window.VS_API || '').trim();
+  const ACCT = 'vs-acct';
   const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   const text = u => btoa(String.fromCharCode(...u));
+  const enc = s => new TextEncoder().encode(s);
+  const said = m => Object.assign(new Error(m), { said: true });
+  let pending = null;
   const PREF = 'vs-app-prefs';
   const sys = matchMedia('(prefers-color-scheme: dark)');
   const prefs = () => { try { return JSON.parse(localStorage.getItem(PREF) || '{}') || {}; } catch (err) { return {}; } };
@@ -47,8 +54,33 @@
   look();
 
   async function derive(user, pass){
-    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(`${user}\n${pass}`), 'PBKDF2', false, ['deriveBits']);
-    return new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: bytes(vault.salt), iterations: vault.iter }, base, 256));
+    const salt = new Uint8Array(await crypto.subtle.digest('SHA-256', enc(`vlasystudio-admin-v1|${user}`))).slice(0, 16);
+    const base = await crypto.subtle.importKey('raw', enc(`${user}\n${pass}`), 'PBKDF2', false, ['deriveBits']);
+    return new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: vault.iter }, base, 256));
+  }
+
+  async function proofOf(raw){
+    const data = new Uint8Array(raw.length + 7);
+    data.set(raw);
+    data.set(enc('|vs-api'), raw.length);
+    return text(new Uint8Array(await crypto.subtle.digest('SHA-256', data))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  async function aes(raw, mode, iv, data){
+    const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, [mode]);
+    return new Uint8Array(await crypto.subtle[mode]({ name: 'AES-GCM', iv }, key, data));
+  }
+
+  async function server(a, data){
+    let d = null;
+    try { d = await (await fetch(API, { method: 'POST', cache: 'no-store', body: JSON.stringify({ a, ...data }) })).json(); } catch (err) {}
+    if (!d) throw said('Nepodařilo se spojit se serverem. Zkontrolujte prosím připojení k internetu a zkuste to znovu.');
+    if (!d.ok) throw Object.assign(said(d.message || 'Něco se nepovedlo. Zkuste to prosím znovu.'), { status: d.status });
+    return d;
+  }
+
+  function localAcct(){
+    try { return JSON.parse(localStorage.getItem(ACCT)) || null; } catch (err) { return null; }
   }
 
   async function unlock(raw){
@@ -61,7 +93,7 @@
     for (const store of [sessionStorage, localStorage]) {
       try {
         const a = JSON.parse(store.getItem(KEY));
-        if (a && a.k && a.u && a.exp > Date.now()) return { ...a, keep: store === localStorage };
+        if (a && (a.v || a.k) && a.u && a.exp > Date.now()) return { v: a.v || a.k, p: a.p || '', u: a.u, exp: a.exp, keep: store === localStorage };
       } catch {}
     }
     return null;
@@ -72,9 +104,9 @@
     sessionStorage.removeItem(KEY);
   }
 
-  function store(k, u, keep){
+  function store(v, p, u, keep){
     forget();
-    const a = { k, u, exp: Date.now() + DAYS * 864e5 };
+    const a = { v, p, u, exp: Date.now() + DAYS * 864e5 };
     (keep ? localStorage : sessionStorage).setItem(KEY, JSON.stringify(a));
     return { ...a, keep };
   }
@@ -86,16 +118,8 @@
     location.replace(location.pathname);
   }
 
-  async function proofOf(k){
-    const raw = bytes(k);
-    const data = new Uint8Array(raw.length + 7);
-    data.set(raw);
-    data.set(new TextEncoder().encode('|vs-api'), raw.length);
-    return text(new Uint8Array(await crypto.subtle.digest('SHA-256', data))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  }
-
   async function mount(app, info){
-    window.vsAuth = { user: info.u, remembered: info.keep, until: info.exp, logout, proof: await proofOf(info.k) };
+    window.vsAuth = { user: info.u, remembered: info.keep, until: info.exp, logout, proof: info.p };
     box.remove();
     document.title = 'Vlasystudio';
     const css = document.createElement('style');
@@ -138,11 +162,25 @@
     show('');
     try {
       const raw = await derive(user, pass);
-      const app = await unlock(raw);
-      await mount(app, store(text(raw), user, field.remember.checked));
-    } catch {
+      const proof = await proofOf(raw);
+      let vk = raw, setup = false, app;
+      if (API) {
+        const r = await server('login', { user, proof });
+        vk = bytes(r.vault);
+        setup = !!r.setup;
+        app = await unlock(vk).catch(() => { throw said('Administrace a server nemají stejnou verzi. Vložte prosím do Apps Scriptu aktuální Code.gs.'); });
+      } else {
+        const acct = localAcct();
+        if (acct && acct.u === user) vk = await aes(raw, 'decrypt', bytes(acct.iv), bytes(acct.w));
+        else if (acct) throw new Error();
+        else setup = true;
+        app = await unlock(vk);
+      }
+      if (setup) { openSetup({ app, vk, user, pass, proof }); return; }
+      await mount(app, store(text(vk), proof, user, field.remember.checked));
+    } catch (err) {
       busy(false);
-      show('Nesprávné přihlašovací údaje. Zkuste to prosím znovu.');
+      show(err.said ? err.message : 'Nesprávné přihlašovací údaje. Zkuste to prosím znovu.');
       card.classList.remove('is-shake');
       void card.offsetWidth;
       card.classList.add('is-shake');
@@ -150,20 +188,91 @@
     }
   });
 
-  toggle.addEventListener('click', () => {
-    const open = field.pass.type === 'password';
-    field.pass.type = open ? 'text' : 'password';
-    toggle.setAttribute('aria-pressed', String(open));
-    toggle.querySelector('use').setAttribute('href', open ? '#i-eye-off' : '#i-eye');
-    toggle.setAttribute('aria-label', open ? 'Skrýt heslo' : 'Zobrazit heslo');
-    toggle.title = open ? 'Skrýt heslo' : 'Zobrazit heslo';
-    field.pass.focus();
+  function openSetup(ctx){
+    pending = ctx;
+    busy(false);
+    show('');
+    form.hidden = true;
+    setupForm.hidden = false;
+    title.textContent = 'Vytvořte si účet';
+    document.title = 'Vytvoření účtu | Vlasystudio';
+    if (matchMedia('(hover: hover)').matches) setupForm.elements.user.focus();
+  }
+
+  function setupNote(t, kind = 'error'){
+    setupMsg.className = `auth-msg is-${kind}`;
+    setupMsg.textContent = t;
+    setupMsg.hidden = !t;
+  }
+
+  function setupBusy(on){
+    setupBtn.disabled = on;
+    setupBtn.classList.toggle('is-busy', on);
+    setupBtn.querySelector('span').textContent = on ? 'Vytvářím účet…' : 'Vytvořit účet a pokračovat';
+  }
+
+  setupForm.addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!pending || setupBtn.disabled) return;
+    const f = setupForm.elements;
+    const user = f.user.value.trim().toLowerCase();
+    const pass = f.pass.value;
+    const bad = [
+      [user.length < 3, 'Uživatelské jméno musí mít alespoň 3 znaky.', f.user],
+      [user.length > 40, 'Uživatelské jméno může mít nejvýš 40 znaků.', f.user],
+      [/\s/.test(user), 'Uživatelské jméno nesmí obsahovat mezery.', f.user],
+      [user === pending.user, 'Zvolte prosím jiné uživatelské jméno, než je výchozí.', f.user],
+      [pass.length < 8, 'Heslo musí mít alespoň 8 znaků.', f.pass],
+      [pass === pending.pass, 'Zvolte prosím jiné heslo, než je výchozí.', f.pass],
+      [pass !== f.pass2.value, 'Hesla se neshodují. Napište prosím do obou polí stejné heslo.', f.pass2]
+    ].find(x => x[0]);
+    if (bad) {
+      setupNote(bad[1]);
+      bad[2].focus();
+      return;
+    }
+    setupBusy(true);
+    setupNote('');
+    const ctx = pending;
+    try {
+      const raw = await derive(user, pass);
+      const proof = await proofOf(raw);
+      if (API) await server('account', { auth: ctx.proof, user, proof });
+      else {
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        localStorage.setItem(ACCT, JSON.stringify({ u: user, iv: text(iv), w: text(await aes(raw, 'encrypt', iv, ctx.vk)) }));
+      }
+      const info = store(text(ctx.vk), proof, user, field.remember.checked);
+      pending = null;
+      setupBtn.querySelector('span').textContent = 'Účet je vytvořený';
+      setupNote('Hotovo. Příště se přihlaste novým jménem a heslem.', 'ok');
+      setTimeout(() => mount(ctx.app, info), 1800);
+    } catch (err) {
+      setupBusy(false);
+      setupNote(err.said ? err.message : 'Účet se nepodařilo vytvořit. Zkuste to prosím znovu.');
+    }
   });
 
-  ['keydown', 'keyup'].forEach(t => field.pass.addEventListener(t, e => {
-    if (e.getModifierState) caps.hidden = !e.getModifierState('CapsLock');
+  box.querySelectorAll('[data-pass-toggle]').forEach(btn => btn.addEventListener('click', () => {
+    const input = btn.parentElement.querySelector('input');
+    const open = input.type === 'password';
+    input.type = open ? 'text' : 'password';
+    btn.setAttribute('aria-pressed', String(open));
+    btn.querySelector('use').setAttribute('href', open ? '#i-eye-off' : '#i-eye');
+    btn.setAttribute('aria-label', open ? 'Skrýt heslo' : 'Zobrazit heslo');
+    btn.title = open ? 'Skrýt heslo' : 'Zobrazit heslo';
+    input.focus();
   }));
-  field.pass.addEventListener('blur', () => { caps.hidden = true; });
+
+  [form, setupForm].forEach(f => {
+    const caps = f.querySelector('[data-caps]');
+    f.querySelectorAll('input[type="password"]').forEach(input => {
+      ['keydown', 'keyup'].forEach(t => input.addEventListener(t, e => {
+        if (e.getModifierState) caps.hidden = !e.getModifierState('CapsLock');
+      }));
+      input.addEventListener('blur', () => { caps.hidden = true; });
+    });
+  });
 
   window.vsInstall = { prompt: null };
   addEventListener('beforeinstallprompt', e => {
@@ -275,8 +384,8 @@
     const a = saved();
     if (a) {
       try {
-        const app = await unlock(bytes(a.k));
-        await mount(app, a.keep ? store(a.k, a.u, true) : a);
+        const app = await unlock(bytes(a.v));
+        await mount(app, a.keep ? store(a.v, a.p, a.u, true) : a);
         return;
       } catch {
         forget();

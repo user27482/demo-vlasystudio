@@ -35,6 +35,10 @@ html{ font-size: 106.25%; touch-action: manipulation; -webkit-text-size-adjust: 
 .auth-msg.is-error{ background: rgba(200, 40, 63, .1); color: #b3243a; }
 .auth-msg.is-info{ background: var(--accent-soft); color: var(--accent-ink); }
 .auth-msg[hidden]{ display: none; }
+.auth-msg.is-ok{ background: rgba(34, 140, 84, .1); color: var(--adm-green); }
+:root[data-theme="dark"] .auth-msg.is-error{ color: var(--adm-red); }
+.auth-hint{ font-size: .92rem; line-height: 1.45; color: var(--muted); }
+.auth-form .auth-setup-lead{ margin: 0; }
 .auth-btn{ justify-content: center; width: 100%; height: 58px; margin-top: 2px; font-size: 1.08rem; }
 .auth-btn svg{ width: 19px; height: 19px; }
 .auth-btn.is-busy{ opacity: .85; cursor: progress; }
