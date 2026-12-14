@@ -138,11 +138,15 @@
     msg.hidden = !t;
   }
 
-  function busy(on){
-    submit.disabled = on;
+  function busy(on, done){
+    submit.disabled = on || !!done;
     submit.classList.toggle('is-busy', on);
-    submit.querySelector('span').textContent = on ? 'Ověřuji…' : 'Přihlásit se';
+    submit.classList.toggle('is-done', !!done);
+    submit.querySelector('use').setAttribute('href', done ? '#i-check' : '#i-lock');
+    submit.querySelector('span').textContent = done ? 'Přihlášeno' : on ? 'Ověřuji…' : 'Přihlásit se';
   }
+
+  const pause = ms => new Promise(r => setTimeout(r, ms));
 
   function ready(){
     box.classList.add('is-ready');
@@ -177,7 +181,10 @@
         app = await unlock(vk);
       }
       if (setup) { openSetup({ app, vk, user, pass, proof }); return; }
-      await mount(app, store(text(vk), proof, user, field.remember.checked));
+      const info = store(text(vk), proof, user, field.remember.checked);
+      busy(false, true);
+      await pause(650);
+      await mount(app, info);
     } catch (err) {
       busy(false);
       show(err.said ? err.message : 'Nesprávné přihlašovací údaje. Zkuste to prosím znovu.');
@@ -205,10 +212,11 @@
     setupMsg.hidden = !t;
   }
 
-  function setupBusy(on){
-    setupBtn.disabled = on;
+  function setupBusy(on, done){
+    setupBtn.disabled = on || !!done;
     setupBtn.classList.toggle('is-busy', on);
-    setupBtn.querySelector('span').textContent = on ? 'Vytvářím účet…' : 'Vytvořit účet a pokračovat';
+    setupBtn.classList.toggle('is-done', !!done);
+    setupBtn.querySelector('span').textContent = done ? 'Účet je vytvořený' : on ? 'Vytvářím účet…' : 'Vytvořit účet a pokračovat';
   }
 
   setupForm.addEventListener('submit', async e => {
@@ -244,7 +252,7 @@
       }
       const info = store(text(ctx.vk), proof, user, field.remember.checked);
       pending = null;
-      setupBtn.querySelector('span').textContent = 'Účet je vytvořený';
+      setupBusy(false, true);
       setupNote('Hotovo. Příště se přihlaste novým jménem a heslem.', 'ok');
       setTimeout(() => mount(ctx.app, info), 1800);
     } catch (err) {
